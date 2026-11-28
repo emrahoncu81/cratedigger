@@ -1,0 +1,1 @@
+"""Birbirinden bağımsız aday kaynakları."""

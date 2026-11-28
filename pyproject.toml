@@ -1,0 +1,13 @@
+[project]
+name = "cratedigger"
+version = "0.1.0"
+description = "Navidrome arşivinden kural tabanlı kişisel müzik keşfi"
+requires-python = ">=3.12"
+dependencies = ["requests==2.32.5"]
+
+[project.optional-dependencies]
+test = ["pytest>=8,<10"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
