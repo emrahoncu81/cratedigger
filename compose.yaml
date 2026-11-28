@@ -1,0 +1,14 @@
+services:
+  cratedigger:
+    build: .
+    image: cratedigger:local
+    env_file: .env
+    environment:
+      OBSIDIAN_DIR: /obsidian
+      DATA_DIR: /data
+      TZ: Europe/Istanbul
+    volumes:
+      - ./data:/data
+      - ${OBSIDIAN_HOST_DIR:?OBSIDIAN_HOST_DIR ayarlanmalı}:/obsidian
+    mem_limit: 512m
+    cpus: 1.0
