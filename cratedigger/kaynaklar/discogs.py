@@ -49,3 +49,44 @@ class Discogs:
                 # Katkı: liste içindeki en yüksek ağırlığa göre 0–1.
                 result.append({**resolved, 'score': count / top if top else 1.0})
         return result
+
+    def match(self, group, artist):
+        """MB bağlantısı önceliklidir; yedekte tekil başlık+yıl eşleşmesi gerekir."""
+        ids = set()
+        for relation in group.get('relations', []):
+            url = (relation.get('url') or {}).get('resource', '')
+            match = re.match(r'https?://(?:www\.)?discogs\.com/master/(\d+)(?:\D|$)', url)
+            if match:
+                ids.add(int(match[1]))
+        if ids:
+            return next(iter(ids)) if len(ids) == 1 else None
+        try:
+            year = int(group.get('first-release-date', '')[:4])
+        except (ValueError, TypeError):
+            return None
+        page, ids = 1, set()
+        while True:
+            data = self.get('/database/search', type='master', artist=artist,
+                release_title=group['title'], per_page=100, page=page)
+            for row in data.get('results', []):
+                title = row.get('title', '').partition(' - ')[2]
+                try:
+                    valid_year = abs(int(row.get('year', 0)) - year) <= 1
+                except (ValueError, TypeError):
+                    valid_year = False
+                if normalize(title) == normalize(group['title']) and valid_year:
+                    ids.add(int(row['id']))
+            if len(ids) > 1:
+                return None
+            if page >= data.get('pagination', {}).get('pages', 1):
+                break
+            page += 1
+        return next(iter(ids)) if len(ids) == 1 else None
+
+    def album(self, group, artist):
+        master_id = self.match(group, artist)
+        if master_id is None:
+            return None
+        master = self.get(f'/masters/{master_id}')
+        release = self.get(f"/releases/{int(master['main_release'])}")
+        return master_id, release

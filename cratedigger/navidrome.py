@@ -35,12 +35,13 @@ class Navidrome:
                 'mbid': artist.get('musicBrainzId') or detail.get('musicBrainzId'),
                 'albums': int(artist.get('albumCount', detail.get('albumCount', 0)))})
         # Albüm toplamı sanatçılar arasında ortak albümleri iki kez saymaz.
-        offset, albums = 0, set()
+        offset, albums = 0, {}
         while True:
             page = self.call('getAlbumList2', type='alphabeticalByName',
                              size=500, offset=offset).get('albumList2', {}).get('album', [])
-            albums.update(a['id'] for a in page)
+            albums.update((a['id'], a) for a in page)
             if len(page) < 500:
                 break
             offset += len(page)
+        self.albums = list(albums.values())
         return result, len(albums)

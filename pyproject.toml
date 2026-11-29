@@ -1,7 +1,7 @@
 [project]
 name = "cratedigger"
-version = "0.1.0"
-description = "Navidrome arşivinden kural tabanlı kişisel müzik keşfi"
+version = "2.0.0"
+description = "Navidrome arşivinden kural tabanlı albüm keşfi"
 requires-python = ">=3.12"
 dependencies = ["requests==2.32.5"]
 

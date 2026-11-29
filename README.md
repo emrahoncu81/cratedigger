@@ -1,114 +1,122 @@
-# Cratedigger
+# cratedigger v2
 
-Emrah'ın Navidrome FLAC arşivindeki sanatçılardan yeni sanatçılar keşfeden, tek tur çalışıp çıkan Python 3.12 aracı. Yerel kural tabanlı puanlama kullanır; LLM, yapay zekâ modeli, müzik dosyası erişimi, web sunucusu ve açık port yoktur. Çalışma zamanı bağımlılığı yalnız `requests` paketidir. Intel J4025 ve 6 GB RAM'li DS220+ için tek süreç ve tek Docker imajı kullanılır; Compose bellek sınırı 512 MB'tır. `cpus:` sınırı Synology çekirdeğinde (CPU CFS kotası) desteklenmediği için compose.yaml'dan kaldırılmıştır; geri eklemeyin.
+Navidrome arşivinden yola çıkarak arşive girmeye değer, baştan sona dinlenecek albümler öneren Python 3.12 aracı. Her tur iki Markdown notu üretir: yabancı ve yerli albümler. Her notta **Kanon** ve **Senin için** vardır. 1960'lardan bugüne on yılları kapsar. Kalite kaynağı Discogs topluluk oylarıdır; LLM, RYM/AllMusic/AOTY kazıma, Last.fm, Spotify ve web arayüzü kullanılmaz.
 
-## Kurulum
+Kanon, havuzdaki albümleri arşiv zevkinden bağımsız kaliteye göre sıralar. Sitewide ListenBrainz tüm zamanlar istatistiğinin ilk 1000 release-group'u ve benzer sanatçı havuzunun albümleri kullanılır. Bu bir katalog örneklemesidir; dünyadaki tüm albümlerin kesin sıralaması değildir. Türkiye sanatçıları için MB ülke araması → LB popülerlik sırası → ilk 600 sanatçının albümleri kodda hazırdır; 2026-11-29 doğrulamasında MB araması HTTP 503 döndürdüğü için bu alt kaynak kapalıdır. Ayrıntılar DURUM.md'de. Diğer kaynaklar çalışmaya devam eder.
 
-DS220+'ta Container Manager ve Git bulunan bir SSH terminalinde (DSM'de Docker komutları yönetici yetkisiyle, `sudo docker compose ...` biçiminde çalışır):
+Senin için, arşivde olmayan benzer sanatçıların en kaliteli albümlerini sanatçı benzerliğiyle birlikte sıralar. Kanonda bulunan albüm burada tekrarlanmaz. Kanonda arşiv sanatçısının sahip olmadığınız albümü bulunabilir; Neden sütununda belirtilir. Arşivde bulunan albümler her iki bölümden de elenir.
 
-```sh
-git clone https://github.com/emrahoncu81/cratedigger.git
-cd cratedigger
-cp .env.ornek .env
-chmod 600 .env
-mkdir -p data   # Synology bind mount ./data klasörünü kendisi oluşturmaz.
-# .env dosyasını kendi bilgilerinizle düzenleyin.
-sudo docker compose build
-sudo docker compose run --rm cratedigger --kuru
-sudo docker compose run --rm cratedigger
-```
+## DSM ile kullanım
 
-`OBSIDIAN_HOST_DIR`, DS220+ üzerindeki WebDAV paylaşımındaki **obsidian klasörünün NAS'taki gerçek yerel yoludur**; WebDAV URL'si veya bilgisayardaki sürücü yolu değildir. Örnekteki `/volume1/webdav/obsidian` varsayımsaldır. Kullanıcı bu yolu DSM File Station/paylaşım ayarlarından doğrulamalıdır. Yanlış yol seçilirse Docker boş bir klasör oluşturabilir. Çalıştırmadan önce `test -d /gercek/yol/obsidian` ile kontrol edin. Container'ın bu klasöre ve `./data` dizinine yazma izni olmalıdır.
+Repo public olduğunda token gerekmez. Projeyi `/volume1/docker/cratedigger` altında bulundurun. `.env.ornek` dosyasını `.env` adıyla kopyalayın; **DSM File Station + Metin Düzenleyici** ile Navidrome, Discogs ve Obsidian değerlerini doldurun. Mevcut `.env` dosyasının üzerine yazmayın; yeni ayarlar yazılmazsa varsayılanları kullanılır.
 
-Müzik arşivi Docker'a volume olarak **bağlanmaz**. Navidrome'a yalnız API üzerinden erişilir. Obsidian kök klasörü `/obsidian` olarak bağlanır; uygulama yalnız `20_wiki/kisisel/muzik-kesif/` altını okur ve yazar. Bu alt yoldaki sembolik bağlantılar reddedilir. Aynı veri klasörünü kullanan eşzamanlı turlar kilitle engellenir. Hedef klasörü eşzamanlı başka süreçlerle taşımayın.
+`OBSIDIAN_HOST_DIR`, NAS'taki Obsidian klasörünün gerçek yerel yoludur; WebDAV URL'si değildir. Örnekteki `/volume1/webdav/obsidian` varsayımsaldır. File Station/paylaşım ayarlarından doğrulayın. Container bu klasöre ve `data/` dizinine yazabilmelidir. Müzik dosyaları Docker'a bağlanmaz; Navidrome API'si okunur.
 
-## .env ayarları
+Görev Zamanlayıcı › Oluştur › Zamanlanmış Görev › Kullanıcı tanımlı komut dosyası:
 
-| Değişken | Açıklama |
-| --- | --- |
-| `NAVIDROME_URL` | Navidrome kök URL'si; varsa alt yol dahil, `/rest` eklemeden |
-| `NAVIDROME_USER` | Kütüphaneyi okuyabilen kullanıcı |
-| `NAVIDROME_PASS` | Parola; her istekte rastgele salt ve MD5 token ile kullanılır |
-| `CRATEDIGGER_EPOSTA` | MusicBrainz User-Agent iletişim adresi; gerçek e-posta girin |
-| `DISCOGS_TOKEN` | İsteğe bağlı kişisel Discogs token; boşsa modül atlanır |
-| `OBSIDIAN_HOST_DIR` | NAS üzerindeki doğrulanmış Obsidian klasör yolu |
+| Görev | Kullanıcı | Zaman | Komut |
+| --- | --- | --- | --- |
+| cratedigger - aylik tur | root | Aylık, 1. gün 03:17 | `/volume1/docker/cratedigger/calistir.sh` |
+| cratedigger - guncelle | root | Elle çalıştırma | `/volume1/docker/cratedigger/guncelle.sh` |
 
-Compose `.env` dosyasını yükler. Doğrudan Python çalıştırmak isterseniz değişkenleri kendiniz ortama aktarın; Python `.env` dosyasını otomatik okumaz. `DATA_DIR` varsayılan `/data`, `OBSIDIAN_DIR` varsayılan `/obsidian` değerindedir. Compose bunları volume hedeflerine sabitler. `.env` içinde `$`, boşluk veya `#` içeren sırları Compose kurallarına göre tek tırnakla yazın. `.env` ve `data/` Git'e, `.env` Docker build bağlamına girmez.
+Önce güncelleme görevini, ardından aylık turu bir kez elle Çalıştır seçeneğiyle çalıştırın. İlk tur saatler sürebilir. Betikler `data/` yoksa oluşturur, tarihli başlıkla `data/zamanlayici.log` dosyasına ekler ve hata kodunu korur. Root dışında çağrılırsa sudo ile yeniden başlar. Güncelleme git pull'u klasör sahibi olarak (`sudo -u "$(stat -c %U .)" git pull --ff-only`), imaj derlemesini root olarak çalıştırır. Aylık görev imajı çalıştırıp çıkar; sunucu başlatmaz. Aynı veri klasöründeki eşzamanlı turlar kilitlenir.
 
-## Bir turda ne olur?
+## Ayarlar
 
-1. Önceki keşif notlarının tablo satırlarındaki `[x]` ve `[+]` işaretleri SQLite'a kalıcı olarak kaydedilir. Not silinse bile eleme sürer; ret kararı sonradan `[+]` ile silinmez. Keşif klasöründeki Markdown notları okunur; eski notlar değiştirilmez.
-2. `getArtists`, `getArtist`, `getAlbumList2` ile sanatçı adları, MBID'ler, sanatçı başına albüm sayıları ve benzersiz albüm toplamı alınır. Envanter her tur günceldir; sanatçı ayrıntısı 90 gün önbellektedir.
-3. MBID'si olmayan/geçersiz olan sanatçı MusicBrainz'de aranır. En yüksek skorlu sonuç en az 90 ise kullanılır. Bu, ad tabanlı bir eşleştirmedir; adaşlarda hata yapabilir. Eşleşmeyen sanatçıdan aday üretilmez.
-4. ListenBrainz Labs `similar-artists`, MusicBrainz sanatçı ilişkileri ve token varsa Discogs ayrı ayrı çalışır. Bir kaynak hata verirse diğerleri devam eder. ListenBrainz hazır benzerlik verisi kullanılır; uygulama model çalıştırmaz/eğitmez. Her 25 arşiv sanatçısında günlüğe ilerleme satırı yazılır (`125/601 sanatçı, önbellekten 90`).
-5. Sahip olunanlar ve geri bildirim listesi elenir. Kalan adayların dinleyici sayısı ListenBrainz popülerlik API'sinden (`POST /1/popularity/artist`, istek başına 100 MBID) alınır ve 90 gün önbellekte tutulur; API hata verirse ceza uygulanmaz, günlüğe tek uyarı yazılır ve tur sürer.
-6. En çok 50 aday bölümlere ayrılır (aşağıya bakın). Eleme sonrası 30'dan az aday kalırsa bulunanların tamamı yazılır.
-7. Seçilen her aday için MusicBrainz'de resmî (`Official`) albüm yayınları release-group bilgisiyle taranır. Yalnız ikincil tipi olmayan `Album` release-group'ları (Compilation, Live, Demo, Remix, Soundtrack, Mixtape/Street, Interview, Spokenword, DJ-mix hariç) aday olur; en çok yayını olan, eşitlikte en erken tarihli olan yazılır. Uygun albüm yoksa hücre `—` olur.
+Compose `.env` dosyasını yükler. Geçersiz sayısal değerler varsayılana döner ve sır değeri yazılmadan WARNING üretilir. Kotalar ve bekletme negatif olamaz; minimum oy, sanatçı sınırı ve benzer sayısı pozitiftir.
 
-Puan formülü:
+| Değişken | Varsayılan | Açıklama |
+| --- | --- | --- |
+| NAVIDROME_URL | — | Kök URL; varsa alt yol dahil, `/rest` eklemeden |
+| NAVIDROME_USER | — | Kütüphaneyi okuyabilen kullanıcı |
+| NAVIDROME_PASS | — | Parola; API isteğinde rastgele salt + MD5 token |
+| CRATEDIGGER_EPOSTA | — | MB User-Agent için iletişim e-postası |
+| DISCOGS_TOKEN | — | Kalite doğrulaması için kişisel Discogs token; yoksa albüm önerilmez |
+| OBSIDIAN_HOST_DIR | — | NAS'taki gerçek Obsidian klasörü |
+| YABANCI_KANON | 90 | Yabancı Kanon kotası |
+| YABANCI_SENIN | 40 | Yabancı Senin için kotası |
+| YERLI_KANON | 50 | Yerli Kanon kotası |
+| YERLI_SENIN | 20 | Yerli Senin için kotası |
+| SANATCI_BASINA_EN_FAZLA | 5 | Notun tamamında sanatçı başına albüm sınırı |
+| DEKAD_BASLANGIC | 1960 | İlk on yıl; 10'un katı, 1960–bugün |
+| BEKLETME_AY | 3 | İşaretsiz albümün tekrar gösterilmesine kadar takvim ayı |
+| BENZER_SAYISI | 20 | Her arşiv sanatçısı için LB benzer listesinin ilk N'i |
+| YABANCI_MIN_OY | 20 | Kesin asgari Discogs oy sayısı |
+| YERLI_MIN_OY | 5 | Kesin asgari Discogs oy sayısı |
+| YABANCI_ESIK | 3.90 | Yabancı kalite eşiği (0–5) |
+| YERLI_ESIK | 3.70 | Yerli kalite eşiği (0–5) |
+| MB_ILISKI | 0 | 0 kapalı; 1 MB ilişki kaynağını açar |
+
+`.env` içinde `$`, boşluk ve `#` içeren sırları Compose kurallarına göre tek tırnakla yazın. `.env` ve `data/` Git'e, `.env` Docker build bağlamına girmez. Doğrudan Python çağrısı `.env` okumaz; değişkenleri ortama aktarın. `DATA_DIR=/data`, `OBSIDIAN_DIR=/obsidian`; Compose bunları volume hedeflerine sabitler.
+
+## Seçim ve puan
+
+Albüm birimi MusicBrainz release-group'tur: primary-type Album, secondary-types boş ve en az bir Official release. Compilation, Live, Demo, Remix ve diğer ikincil tipler elenir. Önce MB url-rels içindeki Discogs master bağlantısı kullanılır. Yoksa Discogs master aramasında normalize başlık ve yıl ±1 eşleşmesi aranır; birden çok master eşleşirse albüm atlanır. Puan master'ın `main_release` yayınının `community.rating` alanından gelir:
 
 ```text
-ağırlık(arşiv sanatçısı) = min(2, 1 + log2(1 + albüm sayısı) / 4)
-katkı(arşiv sanatçısı)  = ağırlık × en yüksek kaynak katkısı (0–1)
-ham puan = Σ katkı + 2 × farklı kaynak sayısı (LB/MB/DC)
-puan     = ham puan / (1 + log10(1 + dinleyici sayısı / 1000))
+v = oy sayısı; R = ortalama; m = listenin MIN_OY ayarı
+C = o listeye ait 90 günlük albüm önbelleğinin ortalama R değeri (boşsa 3.8)
+kalite = (v×R + m×C)/(v+m) + min(0.25, 0.05×log10(1+have+want))
 ```
 
-ListenBrainz'de her arşiv sanatçısının benzer listesinin yalnız ilk 10'u sayılır; katkı, listedeki en yüksek skora bölünerek 0–1'e getirilir. MusicBrainz ilişki katkısı 1'dir; Discogs katkısı listedeki en yüksek ağırlığa göre 0–1'dir. Aynı arşiv sanatçısı üç kaynakta da görünse katkısı yalnız bir kez eklenir; çok albümlü sanatçının ağırlığı 2 ile sınırlıdır. Popülerlik cezası, her sanatçının benzeri çıkan ünlülerin listeyi doldurmasını engeller. Puan eşitse normalleştirilmiş ad ve MBID sırası belirleyicidir. Ad normalizasyonu küçük harf, aksan kaldırma, Türkçe ı→i, boşluk birleştirme ve baştaki `The ` kaldırmayı kapsar. MBID ile sahiplik de kontrol edilir.
+Oy minimumun veya kalite eşiğin altındaysa albüm girmez. Kotalar zayıf albümlerle tamamlanmaz. Sanatçının MB country/area bilgisi Türkiye ise veya Discogs main_release ülkesi Turkey ise yerli; belirsizse yabancıdır.
 
-MusicBrainz ilişkilerinde yalnız `member of band` (iki yön: üyeler ve üyesi olunan gruplar) ve `collaboration` kullanılır; `is person`/gerçek ad, `supporting musician`, tribute gibi ilişkiler aday üretmez. Discogs, kaynak sanatçının ilk 20 yayınından en sık üç stil+etiket çiftini çıkarır; her çiftin ilk 50 arama sonucundan koleksiyon sahipliği (`community.have`) yüksek ilk 10 yayının gerçek sanatçı kredilerini inceler. En fazla 30 sanatçı adı MusicBrainz'de doğrulanır. Bu sınırlı bir katalog örneklemesidir, Discogs genelinde kesin popülerlik sıralaması değildir.
+Kanon kotası on yıllara eşit bölünür; kalan ilk on yıllara birer eklenir. Boş pay en yakın on yıla, eşit uzaklıkta önce sonrakiye aktarılır. Her on yıl ayrı alt başlıktır. Özet hem ilk boş payı hem aktarım sonrasındaki açıkları kaynak on yıla göre gösterir. Sanatçı sınırını geçen albümler arasında kalite puanı en yüksek olanlar korunur.
+
+Benzer sanatçı puanlaması önceki ağırlık tavanını ve popülerlik cezasını korur:
+
+```text
+ağırlık = min(2, 1 + log2(1 + arşiv albüm sayısı)/4)
+katkı = ağırlık × kaynak içi normalize benzerlik (0–1)
+ham sanatçı puanı = Σ arşiv sanatçısı katkısı + 2×farklı kaynak sayısı
+sanatçı puanı = ham / (1 + log10(1 + LB dinleyici/1000))
+Senin için puanı = adaylar arasında 0–1 normalize sanatçı puanı × kalite
+```
+
+LB popülerlik hatasında ceza uygulanmaz ve tek WARNING yazılır. Neden sütununda en yüksek katkılı en çok üç tekil ana arşiv sanatçısı görünür. Adlar ` & `, ` and `, ` ve `, `, `, ` feat. `, ` ft. `, ` x `, ` with `, ` / ` ile bölündüğünde tüm parçalar arşivdeyse ortak ad Senin için'e girmez. Neden tekilleştirmesinde ilk parça kullanılır. Normalizasyon: küçük harf, aksanları kaldırma, Türkçe ı→i, boşluk birleştirme, baştaki The kaldırma.
+
+Navidrome `getAlbumList2` tüm sayfalardan güncel envanteri getirir. MBID varsa release/release-group eşleşmesi, MBID yoksa normalize sanatçı+albüm adıyla sahiplik denetlenir. Release kimliği MB üzerinden release-group'a çözülür; çözüm hatası günlükte belirtilir.
 
 ## Notlar ve geri bildirim
 
-Not adı `2026-11_muzik-kesif_yeni-sanatci-onerileri.md` biçimindedir. Aynı ay ikinci tur `-2`, üçüncü tur `-3` eki alır; mevcut dosya asla açılıp üzerine yazılmaz. MOC yoksa oluşturulur; varsa içeriği korunarak sonuna tek bağlantı satırı eklenir.
+Yalnız `20_wiki/kisisel/muzik-kesif/` altında okuma/yazma yapılır. Alt yol ve MOC sembolik bağlantıları reddedilir. Notlar `2026-11_muzik-kesif_yabanci-albumler.md` ve `2026-11_muzik-kesif_yerli-albumler.md` biçimindedir. Çakışmada `-2`, `-3` eklenir; mevcut notun üzerine yazılmaz. MOC'a her yeni not için bir satır eklenir, mevcut satırlar korunur.
 
-Her aday yalnız bir bölümde görünür:
+Tablodaki İşaret hücresini değiştirin: `[x]` albüme kalıcı ret, `[+]` kalıcı alındı. İşaretsiz gösterim ayarlanan ay süresince bekletilir; ilk/son gösterim ve karar SQLite'ta kalır. Eski sanatçı notları yalnız okunur: `[x]` sanatçıyı Senin için'den çıkarır, `[+]` bilgi olarak saklanır ve tek başına sanatçıyı elemez. Albüm kararları MB release-group bağlantısından okunur. Eski ret daha sonraki artı işaretiyle silinmez.
 
-- `Güçlü adaylar`: en az iki farklı kaynak ya da en az üç arşiv sanatçısından katkı alan, popülerlik cezası sonrası ilk 20.
-- `Yan projeler ve ilişkiler`: MusicBrainz ilişki katkısı en büyük 10 aday.
-- `Stil ve plak şirketi keşfi`: Discogs katkısı en büyük 10 aday; token yoksa bölümde yalnız `Discogs anahtarı yok.` yazar.
-- `Diğer adaylar`: toplam 50'ye kadar kalanlar, puan sırasıyla.
+Her notta kesintisiz sıra numarası, albüm, sanatçı, yıl, ilk iki Discogs stili, iki ondalıklı kalite puanı, oy sayısı, neden ve DC/MB bağlantıları vardır. Kimliği bulunamayan arşiv sanatçıları yalnız yabancı notta bir kez yer alır. Özet havuz, eleme ve kota eksiklerini gösterir.
 
-Neden alanında katkısı en yüksek en çok üç arşiv sanatçısı (katkı sırasıyla) ve LB/MB/DC kaynak kısaltmaları bulunur. Bağlantı sütunu `[MB](https://musicbrainz.org/artist/<mbid>)` biçimindedir. Notun sonunda, MBID'si olmayan ve MusicBrainz'de bulunamayan arşiv sanatçıları `Kimliği bulunamayan arşiv sanatçıları` bölümünde virgülle listelenir (Picard ile etiketlemek için); hepsi eşleşmişse bölüm yazılmaz.
+## Önbellek ve günlük
 
-Tablodaki `[ ]` hücresini elle değiştirin: `[x]` ilgilenmiyorum, `[+]` aldım/dinleyeceğim. İkisi de sonraki turlarda elenir. Önceki işaretsiz öneriler yeniden gelebilir. Çıktı saf Markdown'dır; eklenti, HTML veya callout gerekmez.
+SQLite şeması ek tablolarla genişler; mevcut önbellek ve geri bildirim silinmez. Başarılı HTTP sonuçları ve tamamlanan her albüm 90 gün saklanır. Hatalar başarı gibi saklanmaz; yarıda kesilen tur yeniden çalıştırıldığında tamamlanmış albümler önbellekten gelir. Navidrome envanteri her tur günceldir. Gösterimler yalnız not yazıldıktan sonra kaydedilir.
 
-`--kuru` not/MOC oluşturmaz veya değiştirmez; stdout'a sayısal özet verir. API sorguları, önbellek, geri bildirim SQLite kaydı ve günlük yine çalışır. Gerçek not yazılmadan önce bağlantı/izin kontrolü için kullanın.
+MB 1 istek/sn, Discogs 60 istek/dk; Discogs kalan kota başlıkları izlenir ve tükenince beklenir. LB istekleri arasında kısa bekleme vardır. 429/5xx ve bağlantı hatalarında en çok üç deneme ve Retry-After beklemesi korunur. Her 50 albümde INFO ilerleme yazılır. Günlük `data/cratedigger.log` (1 MB, iki yedek), betik çıktıları `data/zamanlayici.log`. Günlüğe URL, parola/token veya ham istisna mesajı yazılmaz. Kaynak hatası diğer kaynakları durdurmaz; boş not çıkarsa özet ve günlüğü inceleyin.
 
-## Önbellek, sınırlar ve hata ayıklama
+## İleri düzey
 
-`/data/cratedigger.sqlite` başarılı sorguları ve tam kaynak sonuçlarını 90 gün saklar. Boş başarılı sonuçlar da saklanır; hata yanıtları saklanmaz. Yeni/süresi dolan sanatçılar tekrar sorgulanır. Navidrome envanter çağrıları bu kuralın dışındadır. Discogs token'ı sonradan eklenirse bu kaynak ilk kez sorgulanır. Gerektiğinde `LISTENBRAINZ_ALGORITHM` ortam değişkeniyle Labs algoritması değiştirilebilir; varsayılan `session_based_days_7500_session_300_contribution_5_threshold_10_limit_100_filter_True_skip_30`.
-
-MusicBrainz en fazla saniyede bir, Discogs en fazla dakikada 60 istek alır. 429/5xx ve bağlantı hatalarında toplam üç deneme, üstel bekleme uygulanır; sayısal `Retry-After` beklemesi de korunur. İlk tur büyük arşivde saatler sürebilir; sonraki turlar cache kullanır. İşlem sıralıdır; paralel istek veya arka plan sunucusu yoktur.
-
-Günlük `data/cratedigger.log` altında tutulur; 1 MB sınırında iki yedekle döner. Her hata satırında kaynak (LB/MB/DC/Navidrome), sanatçı adı ve HTTP kodu ya da istisna sınıfı bulunur, örneğin `MB hatası: sanatçı=Tarkan, HTTP 503`. Parola/token, istek URL'si/sorgu parametreleri ve ham istisna mesajları günlüğe yazılmaz. Özet hata sayısını gösterir. Kaynaklardan hiç sonuç alınamayan tur da boş not üretebilir; günlük ve bağlantıyı kontrol edin. Yerel önbellek ve günlük yalnız size ait olmalıdır.
-
-Tek turu güncellemek için `./guncelle.sh` çalıştırın. Bu betik yalnız `git pull --ff-only && docker compose build` yapar; kaynak depoda `origin` ayarlanmış olmalıdır. DSM'de Docker yetkisi gerektiğinden `sudo ./guncelle.sh` ya da yönetici kabuğu kullanın.
-
-## DSM Görev Zamanlayıcı
-
-DSM → Denetim Masası → Görev Zamanlayıcı → Oluştur → Zamanlanmış Görev → Kullanıcı tanımlı komut dosyası. Docker erişimi ve vault yazma izni olan kullanıcıyı seçin. Ayda bir, örneğin her ayın 1'inde 04:00'te çalıştırın. Aşağıdaki repo yolunu NAS'taki gerçek clone yoluyla değiştirin:
+Intel J4025 / 6 GB DS220+ için tek süreç, Compose bellek sınırı 512 MB. `cpus:` sınırı Synology çekirdeğinde CPU CFS kotası desteklenmediği için eklenmemelidir. Docker komutları DSM'de yönetici yetkisi gerektirir; SSH'de `sudo` kullanın. Repo önceden klonlanmışsa:
 
 ```sh
-cd /volume1/docker/cratedigger && /usr/local/bin/docker compose run --rm cratedigger
+cd /volume1/docker/cratedigger
+cp .env.ornek .env  # Yalnız .env henüz yoksa.
+chmod 600 .env
+mkdir -p data       # Synology bind mount klasörünü önceden oluşturun.
+chmod +x calistir.sh guncelle.sh
+sudo ./guncelle.sh
+sudo ./calistir.sh --kuru
+sudo ./calistir.sh
 ```
 
-Görevi `root` kullanıcısıyla çalıştırın; elle SSH'den çalıştırırken aynı komutun başına `sudo` ekleyin.
+`--kuru` not/MOC ve gösterim kaydı yazmaz; API, önbellek, geri bildirim içe alma ve günlük çalışır. Önce klasör yolunu/izinleri doğrulayın. NAS'ta `command -v docker` ile Docker yolunu kontrol edin; görev ortamında bulunamıyorsa betikte tam yolu kullanın.
 
-NAS'ta Docker komutunun konumunu `command -v docker` ile doğrulayın; gerekiyorsa `/usr/local/bin/docker` yolunu değiştirin. Önce elle `--kuru` turu yapın. Çalışan tur varken ikinci görev başlayamaz. Zamanlayıcı bir sunucu başlatmaz; her tur biter ve konteyner silinir.
-
-## Geliştirme ve test
-
-Python 3.12:
+Geliştirme:
 
 ```sh
 python3 -m venv .venv
 .venv/bin/pip install -e '.[test]'
 .venv/bin/python -m py_compile cratedigger/*.py cratedigger/kaynaklar/*.py
+bash -n calistir.sh guncelle.sh
 .venv/bin/python -m pytest -q > /tmp/cratedigger-pytest.log 2>&1
 tail -30 /tmp/cratedigger-pytest.log
 ```
 
-Testler sahte HTTP yanıtları kullanır; gerçek HTTP ağ çağrıları test fixture'ı tarafından yasaklanır. Test bağımlılığı yalnız geliştirme ortamındadır, Docker imajına eklenmez.
-
-API referansları: [Subsonic](https://www.subsonic.org/pages/api.jsp), [MusicBrainz API](https://musicbrainz.org/doc/MusicBrainz_API), [MusicBrainz arama](https://musicbrainz.org/doc/MusicBrainz_API/Search), [ListenBrainz popülerlik API](https://listenbrainz.readthedocs.io/en/latest/users/api/popularity.html), [ListenBrainz benzer sanatçı şeması](https://github.com/metabrainz/listenbrainz-server/blob/master/listenbrainz/labs_api/labs/api/similar_artists.py), [Discogs API](https://www.discogs.com/developers).
+Testler sahte yanıtlar kullanır; gerçek ağ çağrıları fixture tarafından engellenir. API referansları: [MB API](https://musicbrainz.org/doc/MusicBrainz_API), [MB arama](https://musicbrainz.org/doc/MusicBrainz_API/Search), [LB istatistik](https://listenbrainz.readthedocs.io/en/latest/users/api/statistics.html), [LB sınırlar](https://listenbrainz.readthedocs.io/en/latest/users/api/core.html#constants), [LB popülerlik](https://listenbrainz.readthedocs.io/en/latest/users/api/popularity.html), [LB benzer sanatçı şeması](https://github.com/metabrainz/listenbrainz-server/blob/master/listenbrainz/labs_api/labs/api/similar_artists.py), [Discogs API](https://www.discogs.com/developers), [Subsonic](https://www.subsonic.org/pages/api.jsp).

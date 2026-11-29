@@ -59,7 +59,7 @@ def discover(owned, sources, mb, cache, unmatched_names=None):
                 # Tam modül sonucu (0–1 katkı ile) saklanır; başarısız çağrı cache'e alınmaz.
                 key = f'source-v2:{source.code}:{seed["mbid"]}'
                 if source.code == 'LB':
-                    key += ':' + source.algorithm
+                    key += ':' + source.algorithm + ':' + str(source.limit)
                 hit, rows = cache.get(key)
                 if not hit:
                     all_cached = False
@@ -94,54 +94,7 @@ def discover(owned, sources, mb, cache, unmatched_names=None):
     return list(unique.values()), used, unmatched, errors
 
 
-def run(http, cache, env, dry=False):
-    root = env.get('OBSIDIAN_DIR', '/obsidian')
-    excluded = geribildirim.read(root, cache)
-    try:
-        owned, albums = Navidrome(http, env['NAVIDROME_URL'], env['NAVIDROME_USER'],
-                                 env['NAVIDROME_PASS']).library()
-    except Exception as error:
-        LOG.error('Navidrome hatası: sanatçı=—, %s', detail(error))
-        raise
-    mb = MusicBrainz(http)
-    sources = [ListenBrainz(http, env.get('LISTENBRAINZ_ALGORITHM', ALGORITHM)), mb]
-    discogs = bool(env.get('DISCOGS_TOKEN'))
-    if discogs:
-        sources.append(Discogs(http, env['DISCOGS_TOKEN'], mb))
-    else:
-        LOG.info('Discogs token yok: modül atlandı')
-    unmatched_names = []
-    candidates, used, unmatched, errors = discover(owned, sources, mb, cache, unmatched_names)
-    ordered, removed = rank(candidates, owned, excluded)
-    counts = populerlik.fetch(http, cache, [a.mbid for a in ordered])
-    if counts is not None:
-        for candidate in ordered:
-            candidate.users = counts.get(candidate.mbid, 0)
-    selected = select(ordered, discogs)
-    for candidate in selected:
-        try:
-            candidate.album = mb.album(candidate.mbid)
-        except Exception as error:
-            LOG.warning('MB hatası: sanatçı=%s, %s (albüm)', clean(candidate.name), detail(error))
-            errors += 1
-    penalty_note = 'uygulandı' if counts is not None else 'uygulanamadı (API hatası)'
-    summary = (f'Arşiv: {len(owned)} sanatçı, {albums} albüm. '
-               f'Kullanılan kaynaklar: {"+".join(sorted(used)) or "yok"} '
-               '(LB: ListenBrainz, MB: MusicBrainz, DC: Discogs). '
-               f'Aday: {len(candidates)}; elenen: {removed}; eşleşmeyen arşiv sanatçısı: {unmatched}. '
-               f'Popülerlik cezası: {penalty_note}. '
-               f'Seçilen: {len(selected)}; kaynak/kimlik/albüm hatası: {errors}.')
-    if len(selected) < 30:
-        summary += ' Eleme sonrası 30 adaya ulaşılamadı; bulunanların tamamı listelendi.'
-    if not used and owned:
-        summary += ' Kaynaklardan sonuç alınamadı; günlük ve bağlantı ayarlarını kontrol edin.'
-    if dry:
-        print('Kuru tur — not ve MOC yazılmadı.\n' + summary)
-    else:
-        path = notyaz.write(root, selected, summary, unmatched=unmatched_names, discogs=discogs)
-        print(f'Not yazıldı: {path}\n{summary}')
-    LOG.info(summary)
-    return selected
+from .tur import run
 
 
 def main():
