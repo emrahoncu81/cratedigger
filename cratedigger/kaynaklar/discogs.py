@@ -21,6 +21,9 @@ class Discogs:
         return self.http.get(BASE + path, params, self.headers)
 
     def candidates(self, seed):
+        return [{'name': r['name'], 'mbid': r['mbid']} for r in self.scored(seed)]
+
+    def scored(self, seed):
         releases = self.get('/database/search', artist=seed['name'], type='release',
                             per_page=20).get('results', [])
         pairs = Counter((style, label) for r in releases for style in r.get('style', [])
@@ -39,8 +42,10 @@ class Discogs:
                     if normalize(name) not in {normalize(seed['name']), 'various', 'various artists'}:
                         names[name] += 1 + row.get('community', {}).get('have', 0)
         result = []
-        for name, _ in names.most_common(30):
+        top = max(names.values(), default=0)
+        for name, count in names.most_common(30):
             resolved = self.mb.resolve(name)
             if resolved:
-                result.append(resolved)
+                # Katkı: liste içindeki en yüksek ağırlığa göre 0–1.
+                result.append({**resolved, 'score': count / top if top else 1.0})
         return result

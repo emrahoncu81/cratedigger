@@ -8,7 +8,15 @@ import requests
 
 
 class ApiHatasi(RuntimeError):
-    pass
+    def __init__(self, message, status=None):
+        super().__init__(message)
+        self.status = status
+
+
+def detail(error):
+    """Günlük için güvenli hata özeti: HTTP kodu ya da istisna sınıfı."""
+    status = getattr(error, 'status', None)
+    return f'HTTP {status}' if status else type(error).__name__
 
 
 class Http:
@@ -19,7 +27,13 @@ class Http:
         self.last = {}
 
     def get(self, url, params=None, headers=None, cached=True):
-        params = params or {}
+        return self.request('get', url, params or {}, headers, cached)
+
+    def post(self, url, body, headers=None):
+        """Önbelleksiz JSON POST; sonuç önbelleği çağıran tarafta tutulur."""
+        return self.request('post', url, body, headers, False)
+
+    def request(self, method, url, params, headers=None, cached=True):
         # Auth başlıkları, kullanıcı ve Subsonic tokenları cache anahtarına yazılmaz.
         key = hashlib.sha256(json.dumps([url, params], sort_keys=True).encode()).hexdigest()
         if cached:
@@ -32,12 +46,15 @@ class Http:
             time.sleep(max(0, self.last.get(host, 0) + interval - time.monotonic()))
             self.last[host] = time.monotonic()
             try:
-                response = self.session.get(url, params=params,
-                    headers={"User-Agent": self.ua, **(headers or {})}, timeout=(10, 40))
+                headers_ = {"User-Agent": self.ua, **(headers or {})}
+                if method == 'post':
+                    response = self.session.post(url, json=params, headers=headers_, timeout=(10, 40))
+                else:
+                    response = self.session.get(url, params=params, headers=headers_, timeout=(10, 40))
                 retry = response.status_code == 429 or response.status_code >= 500
                 if retry:
                     if attempt == 2:
-                        raise ApiHatasi("HTTP: üç deneme başarısız")
+                        raise ApiHatasi("HTTP: üç deneme başarısız", response.status_code)
                     delay = 2 ** attempt
                     retry_after = response.headers.get("Retry-After", "")
                     if retry_after.isdigit():
@@ -45,7 +62,7 @@ class Http:
                     time.sleep(delay)
                     continue
                 if not 200 <= response.status_code < 300:
-                    raise ApiHatasi(f"HTTP durum {response.status_code}")
+                    raise ApiHatasi(f"HTTP durum {response.status_code}", response.status_code)
                 value = response.json()
                 if cached:
                     self.cache.set(key, value)

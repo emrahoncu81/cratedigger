@@ -1,8 +1,10 @@
 import re
 
 BASE = 'https://musicbrainz.org/ws/2'
-RELATIONS = {'member of band', 'collaboration', 'is person', 'subgroup',
-             'supporting musician', 'founder', 'artist rename'}
+# Yalnız üyelik (iki yön) ve iş birliği; is person/legal name, supporting musician,
+# tribute vb. ilişkiler aday üretmez.
+RELATIONS = {'member of band', 'collaboration'}
+ALBUM_PAGES = 10
 
 
 class MusicBrainz:
@@ -19,25 +21,43 @@ class MusicBrainz:
         best = max(rows, key=lambda x: int(x.get('score', 0)), default=None)
         return {'name': best['name'], 'mbid': best['id']} if best and int(best.get('score', 0)) >= 90 else None
 
-    def candidates(self, seed):
+    def scored(self, seed):
         data = self.http.get(f"{BASE}/artist/{seed['mbid']}",
                              {'inc': 'artist-rels', 'fmt': 'json'})
-        return [{'name': r['artist']['name'], 'mbid': r['artist']['id']}
-                for r in data.get('relations', [])
-                if r.get('type') in RELATIONS and r.get('artist')]
+        result, seen = [], set()
+        for r in data.get('relations', []):
+            target = r.get('artist') or {}
+            # Yön (forward/backward) fark etmez; hedef türü artist olmalıdır.
+            if (r.get('type') in RELATIONS and r.get('target-type', 'artist') == 'artist'
+                    and target.get('id') and target.get('name')
+                    and target['id'] != seed['mbid'] and target['id'] not in seen):
+                seen.add(target['id'])
+                result.append({'name': target['name'], 'mbid': target['id'], 'score': 1.0})
+        return result
+
+    def candidates(self, seed):
+        return [{'name': r['name'], 'mbid': r['mbid']} for r in self.scored(seed)]
 
     def album(self, mbid):
-        offset, choices = 0, []
-        while True:
-            data = self.http.get(f'{BASE}/release-group', {
-                'artist': mbid, 'type': 'album', 'fmt': 'json', 'limit': 100, 'offset': offset})
-            page = data.get('release-groups', [])
-            choices.extend(r for r in page if r.get('primary-type') == 'Album'
-                           and not r.get('secondary-types') and r.get('first-release-date'))
+        """Resmî yayını olan, ikincil tipsiz Album release-group'larından en çok yayınlı olan."""
+        offset, groups = 0, {}
+        for _ in range(ALBUM_PAGES):
+            data = self.http.get(f'{BASE}/release', {
+                'artist': mbid, 'inc': 'release-groups', 'status': 'official',
+                'type': 'album', 'fmt': 'json', 'limit': 100, 'offset': offset})
+            page = data.get('releases', [])
+            for release in page:
+                group = release.get('release-group') or {}
+                if (release.get('status') == 'Official' and group.get('id')
+                        and group.get('primary-type') == 'Album' and not group.get('secondary-types')):
+                    entry = groups.setdefault(group['id'], [group, 0])
+                    entry[1] += 1
             offset += len(page)
-            if not page or offset >= data.get('release-group-count', len(page)):
+            if not page or offset >= data.get('release-count', offset):
                 break
-        if not choices:
-            return 'Bulunamadı'
-        first = min(choices, key=lambda r: (r['first-release-date'], r['title']))
-        return f"{first['title']} ({first['first-release-date'][:4]})"
+        if not groups:
+            return '—'
+        group, _ = min(groups.values(), key=lambda g: (
+            -g[1], g[0].get('first-release-date') or '9999', g[0].get('title', '')))
+        year = (group.get('first-release-date') or '')[:4]
+        return f"{group['title']} ({year})" if year else group['title']

@@ -6,8 +6,7 @@ from pathlib import Path
 SUBDIR = Path('20_wiki/kisisel/muzik-kesif')
 MONTHS = ('Ocak', 'Şubat', 'Mart', 'Nisan', 'Mayıs', 'Haziran',
           'Temmuz', 'Ağustos', 'Eylül', 'Ekim', 'Kasım', 'Aralık')
-SECTIONS = ('Güçlü adaylar', 'Stil ve plak şirketi keşfi',
-            'Yan projeler ve ilişkiler', 'Diğer benzerlik adayları')
+from .puan import OTHER, SECTIONS, STYLE
 
 
 def folder(root, create=False):
@@ -37,34 +36,51 @@ def frontmatter(today, moc=False):
             ('related: "[[kisisel-moc]]"\n' if moc else 'related: "[[muzik-kesif-moc]]"\n') + '---\n\n')
 
 
-def render(candidates, summary, today):
+def reason(candidate):
+    """En yüksek katkılı en çok 3 arşiv sanatçısı + kaynak kısaltmaları."""
+    names = ', '.join(s['name'] for s in candidate.top_seeds(3))
+    return names + ' · ' + '+'.join(c for c in ('LB', 'MB', 'DC') if candidate.sources.get(c))
+
+
+def link(mbid):
+    return f'[MB](https://musicbrainz.org/artist/{mbid})'
+
+
+def render(candidates, summary, today, unmatched=(), discogs=True):
     text = frontmatter(today)
     text += f'# Müzik Keşif — {MONTHS[today.month - 1]} {today.year}: {len(candidates)} yeni sanatçı önerisi\n\n'
     text += '## Özet\n\n' + summary + '\n\n'
     for section in SECTIONS:
-        if section == SECTIONS[-1] and not any(a.section == section for a in candidates):
+        rows = [a for a in candidates if a.section == section]
+        if section == OTHER and not rows:
             continue
         text += f'## {section}\n\n'
+        if section == STYLE and not discogs:
+            text += 'Discogs anahtarı yok.\n\n'
+            continue
+        if not rows:
+            text += 'Bu turda aday yok.\n\n'
+            continue
         text += '| İşaret | Sanatçı | Öne çıkan albüm (yıl) | Neden | Puan | Bağlantı |\n'
         text += '| --- | --- | --- | --- | --- | --- |\n'
-        for a in candidates:
-            if a.section != section:
-                continue
-            seeds = sorted(a.seeds.values(), key=lambda s: (-s['albums'], s['name']))[:3]
-            reason = ', '.join(s['name'] for s in seeds) + ' · ' + '+'.join(sorted(a.sources))
-            text += (f'| [ ] | {cell(a.name)} | {cell(a.album)} | {cell(reason)} | '
-                     f'{a.score:.2f} | https://musicbrainz.org/artist/{a.mbid} |\n')
+        for a in rows:
+            text += (f'| [ ] | {cell(a.name)} | {cell(a.album)} | {cell(reason(a))} | '
+                     f'{a.score:.2f} | {link(a.mbid)} |\n')
         text += '\n'
-    return text + '## Nasıl işaretlenir\n\n[x] ilgilenmiyorum (bir daha önerilmez), [+] aldım/dinleyeceğim.\n'
+    text += '## Nasıl işaretlenir\n\n[x] ilgilenmiyorum (bir daha önerilmez), [+] aldım/dinleyeceğim.\n'
+    if unmatched:
+        text += ('\n## Kimliği bulunamayan arşiv sanatçıları\n\n'
+                 + ', '.join(cell(n) for n in unmatched) + '\n')
+    return text
 
 
-def write(root, candidates, summary, today=None):
+def write(root, candidates, summary, today=None, unmatched=(), discogs=True):
     today = today or date.today()
     target = folder(root, create=True)
     moc = target / 'muzik-kesif-moc.md'
     if moc.is_symlink() or (moc.exists() and not moc.is_file()):
         raise ValueError('MOC güvenli bir normal dosya olmalıdır')
-    body = render(candidates, summary, today)
+    body = render(candidates, summary, today, unmatched, discogs)
     stem = f'{today:%Y-%m}_muzik-kesif_yeni-sanatci-onerileri'
     number = 1
     while True:
