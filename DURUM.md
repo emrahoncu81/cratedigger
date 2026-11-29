@@ -1,41 +1,49 @@
-# Durum — 2026-11-28
+# Durum — 2026-11-29 (puan düzeltme turu, dal `ai/puan`)
 
-1. Repo ve Git akışı
-   Yapılan: `/home/coder/cratedigger` içinde Git deposu başlatıldı; uygulama `ai/ilk` dalında hazırlandı ve testler geçtikten sonra `master` dalına birleştirildi. `ai/ilk` dalı korundu.
-   Doğrulama: Git dal/commit geçmişi, temiz çalışma ağacı ve `git diff --check` kontrol edildi. `git remote -v` boş; origin olmadığı için push yapılmadı.
+1. Benzerlik katkısı ve albüm ağırlığı
+   Yapılan: ListenBrainz benzer listesinin yalnız ilk 10'u sayılır; katkı = skor / listedeki en yüksek skor (0–1). Arşiv sanatçısı ağırlığı = min(2, 1 + log2(1 + albüm)/4); bir arşiv sanatçısının katkısı kaynak başına tekrar toplanmaz. Kaynak önbellek anahtarı `source-v2` oldu (skorlar saklanır); ham HTTP yanıtları zaten önbellekte olduğu için yeni dış istek gerekmez.
+   Doğrulama: `test_listenbrainz_top_ten_normalized` (15 sonuçtan ilk 10, kendisi hariç, 1.0…0.91), `test_album_weight_cap` (0 albüm → 1, 15 ve 500 albüm → 2, aynı puan).
 
-2. Navidrome arşivi ve kimlik
-   Yapılan: getArtists/getArtist/getAlbumList2, rastgele salt ile u/t/s token auth, API 1.16.1 ve cratedigger istemcisi uygulandı. Ad, MBID, güncel albüm sayıları ve benzersiz albüm toplamı alınır; MBID yoksa en yüksek MusicBrainz skoru ≥90 aranır.
-   Doğrulama: Sahte HTTP testleri token hesabını, API parametrelerini, detay önbelleğini, güncel envanteri, kimlik eşiğini ve eşleşmeyenden aday üretilmemesini doğruladı. Gerçek Navidrome hesabına bağlanılmadı.
+2. Popülerlik cezası — SONUÇ: ETKİN
+   Yapılan: Yanıt biçimi önce doğrulandı: ListenBrainz dokümanı (popularity.html) ve kaynak kodu gövde `{"artist_mbids": [...]}`, yanıt `[{artist_mbid, total_listen_count, total_user_count}]`, bilinmeyen MBID için null sayılar veriyor (sunucu sınırı 1000; biz 100'lük paket kullanıyoruz). Tek bir gerçek POST (Radiohead + sahte MBID) aynı biçimi döndürdü. Uyuşma olduğu için modül açık: puan /= (1 + log10(1 + user_count/1000)); sonuç MBID başına 90 gün önbellekte. API/biçim hatasında hiçbir adaya ceza uygulanmaz, günlüğe tek WARNING (HTTP kodu ile) yazılır, tur sürer; özet satırı "Popülerlik cezası: uygulandı/uygulanamadı" der.
+   Doğrulama: `test_popular_candidate_penalty` (aynı katkıda 400 000 dinleyicili aday 50 dinleyicilinin altına düşer, kesin formül), `test_popularity_fetch_batches_and_cache` (150 MBID → 2 istek, ≤100/istek, null → 0, ikinci çağrı önbellekten), `test_popularity_failure_run_continues` (HTTP 500 → tur tamamlanır, not yazılır, tek uyarı).
 
-3. Bağımsız kaynaklar ve hız sınırları
-   Yapılan: ListenBrainz Labs, MusicBrainz artist-rels ve isteğe bağlı Discogs stil+etiket modülleri eklendi. MB saniyede bir, Discogs dakikada 60 istekle sınırlandı; 429/5xx için toplam üç deneme ve üstel bekleme uygulandı. Kaynak hataları turun kalanını durdurmaz.
-   Doğrulama: Sahte HTTP testleri LB/MB yanıtlarını, Discogs stil+etiket kesişimini, hız beklemelerini, üç denemeyi ve 429 sonrasında başarıyı doğruladı. LB 503 verirken MB adayının not olarak yazılması uçtan uca doğrulandı.
+3. Kaynak sayısı bonusu
+   Yapılan: ×2 bonus korundu; yalnız LB/MB/DC içinden gerçekten sonuç vermiş farklı kaynaklar sayılır (`Aday.source_count`).
+   Doğrulama: `test_score_ranking_and_duplicate_weight` (LB+MB aynı arşiv sanatçısı: ağırlık + 2×2).
 
-4. Önbellek ve geri bildirim
-   Yapılan: `/data/cratedigger.sqlite` içinde 90 günlük sorgu/kaynak önbelleği ve kalıcı `[x]`/`[+]` elemesi eklendi. Klasördeki Markdown tabloları okunur; eski notlar değiştirilmez.
-   Doğrulama: Testler 90 günlük sürenin dolmasını, boş sonuç cache'ini, ikinci turda dış kaynak HTTP çağrısı yapılmamasını, işaret ayrıştırmayı ve not silindikten sonra kalıcı elemeyi doğruladı.
+4. Öne çıkan albüm
+   Yapılan: MusicBrainz `release` taraması (`artist`, `inc=release-groups`, `status=official`, `type=album`, en çok 10 sayfa, HTTP önbelleğinde 90 gün). Yalnız status Official ve ikincil tipi boş `Album` release-group'lar sayılır; en çok yayınlı olan, eşitlikte en erken tarihli seçilir. Uygun yoksa `—`. Gerçek bir MB yanıtında `release-group` alanlarının (primary-type, secondary-types, first-release-date) bulunduğu doğrulandı.
+   Doğrulama: `test_release_group_selection` (Compilation/Demo/Live ve Promotion sampler seçilmez; 1 yayınlı "Infinite" yerine 3 yayınlı ve daha erken "Ana Albüm"; yalnız Compilation → `—`), `test_mb_identity_threshold_and_album_pagination` (sayfalama; beklenti onaylı biçimde güncellendi).
 
-5. Puan, eleme ve albüm
-   Yapılan: Farklı arşiv sanatçısı + 2×kaynak + ln(1+albüm) ağırlığı; aksan/The/Türkçe harf normalizasyonu ve MBID sahiplik elemesi uygulandı. İlk 50 seçilir, 30'a ulaşılamazsa bulunanlar yazılır. En erken tarihli, ikincil tipsiz Album release-group seçilir.
-   Doğrulama: Testler sahip olunan/geri bildirim elemesini, kesin puan sırasını, tekrarsız albüm ağırlığını, 65 adaydan ilk 50'nin seçimini ve albüm sayfalamasını doğruladı.
+5. MusicBrainz ilişkileri — SONUÇ: DÜZELTİLDİ
+   Teşhis: `inc=artist-rels` parametresi ve ayrıştırma doğruydu; gerçek bir MB yanıtında (Radiohead) ilişkiler `type`, `direction` (çoğunlukla backward), `target-type: artist` ve `artist` nesnesiyle geliyor ve eski kod bunları alıyordu. Asıl neden seçimdi: tüm adaylar tek puan sırasından ilk 50'ye kesiliyordu; çok sayıda arşiv sanatçısından gelen LB adayları her zaman öndeydi, tek arşiv sanatçısından gelen MB ilişki adayları ilk 50'ye hiç giremiyordu. Ayrıca MB 503 hataları günlükte yalnız "ApiHatasi" olarak görünüyordu (madde 10 ile artık kod yazılıyor).
+   Yapılan: İlişki türleri `member of band` (iki yön) ve `collaboration` ile sınırlandı (is person, supporting musician, tribute, artist rename, subgroup, founder çıkarıldı); hedef türü artist, tekrar ve kendisi elenir. Bölümleme (madde 6) MB adaylarına ayrı kontenjan verir.
+   Doğrulama: `test_mb_relationship_candidates_both_directions` (backward/forward üyelik + collaboration aday olur, is person/supporting musician olmaz, hepsi "Yan projeler ve ilişkiler" bölümüne düşer), `test_listenbrainz_and_mb_relationships`.
 
-6. Obsidian notları ve MOC
-   Yapılan: Yalnız `20_wiki/kisisel/muzik-kesif/` altında Türkçe başlık/frontmatter, tablolar, işaret açıklaması ve MOC eklemesi eklendi. Dosyalar özel oluşturma ile açılır; çakışmada -2/-3 kullanılır. Güçlü aday eşiklerini karşılamayan yalnız-LB sonuçları için ek `Diğer benzerlik adayları` bölümü kullanıldı.
-   Doğrulama: Testler ilk notun baytlarının korunmasını, -2 ekini, MOC'un önceki içeriğinin korunmasını, dışarı yönlenen klasör/MOC sembolik bağlantılarının reddini ve not sembolik bağlantısının üzerine yazılmamasını doğruladı. Bütün not testleri geçici klasörlerde yapıldı; gerçek Obsidian kullanılmadı.
+6. Bölümleme
+   Yapılan: Güçlü adaylar = (≥2 farklı kaynak ya da ≥3 arşiv sanatçısı) ve ceza sonrası ilk 20; Yan projeler = MB katkısı en büyük 10; Stil ve plak şirketi = DC katkısı en büyük 10 (token yoksa "Discogs anahtarı yok." tek satır); kalanlar toplam 50'ye kadar "## Diğer adaylar". Her aday tek bölümde.
+   Doğrulama: `test_sections_unique_and_limits` (20 güçlü, 10 ilişki, 50 benzersiz aday), `test_popularity_failure_run_continues` (Discogs satırı).
 
-7. Tek tur, kuru çalışma ve günlük
-   Yapılan: `python -m cratedigger` ve `--kuru`, eşzamanlı tur kilidi, `/data/cratedigger.log` için boyut sınırlı günlük eklendi. Parola/token ve ham hata URL'leri günlüğe yazılmaz.
-   Doğrulama: Entegrasyon testi kuru turda vault'a dosya yazılmadığını, normal turda not oluştuğunu ve sahte parolanın hata günlüğünde bulunmadığını doğruladı; SQLite cache'inde parola/token bulunmadığı ayrıca test edildi.
+7. Neden sütunu
+   Yapılan: Katkısı en yüksek en çok 3 arşiv sanatçısı, katkı sırasıyla + LB/MB/DC kısaltmaları.
+   Doğrulama: `test_link_reason_and_unmatched_section` (4 arşiv sanatçısından "Çok, Orta, Az · LB+MB").
 
-8. Docker ve kurulum belgeleri
-   Yapılan: python:3.12-slim tabanlı, yalnız requests bağımlılığı olan Dockerfile; tek servis/iki volume içeren compose.yaml; .env.ornek; .gitignore/.dockerignore; guncelle.sh ve Türkçe README eklendi. Müzik volume'u ve port yok. README, DS220+ WebDAV paylaşımındaki Obsidian yolunun kullanıcı tarafından doğrulanması gerektiğini ve aylık DSM görev komutunu açıklar.
-   Doğrulama: Dosyalar incelendi. `docker build -t cratedigger:local .` yalnız bir kez denendi; Docker kurulu, fakat `/var/run/docker.sock` erişimi `permission denied` ile reddedildi. İmaj oluşturma/çalıştırma bu ortamda doğrulanamadı. Docker build tekrar denenmedi.
+8. Bağlantı sütunu
+   Yapılan: `[MB](https://musicbrainz.org/artist/<mbid>)`; [x]/[+] ayrıştırması bozulmaz.
+   Doğrulama: `test_link_reason_and_unmatched_section` (satır sonu ve geri bildirim ayrıştırması).
 
-9. Test sonuçları ve bütünlük
-   Yapılan: Gerçek HTTP'yi yasaklayan fixture ve sahte HTTP yanıtlarıyla 17 test yazıldı. Ara adımlarda yalnız `python3 -m py_compile` kullanıldı.
-   Doğrulama: İlk pytest çıktısı `2 failed, 15 passed in 0.45s`. İki başarısız test, mevcut Docker volume kökünü oluşturmayan test kurulumu nedeniyle başarısızdı; geçici vault kökü oluşturuldu, kuru turda boş kalması ve tüm güvenlik beklentileri korundu. Tek düzeltme sonrası sonuç `17 passed in 0.38s`. Hiçbir test iki kez başarısız olmadı; skip/xfail veya beklenti gevşetme yok. Çıktılar `/tmp/cratedigger-pytest.log`, `/tmp/cratedigger-pytest-retry.log` dosyalarına yönlendirildi ve `tail -30` ile okundu. Docker çıktısı `/tmp/cratedigger-docker-build.log` dosyasında. Bu geçici çıktılar Git'e eklenmedi.
+9. Kimliği bulunamayan arşiv sanatçıları
+   Yapılan: Notun sonuna virgülle ayrılmış, Markdown kaçışlı ad listesi; eşleşmeyen yoksa bölüm yazılmaz.
+   Doğrulama: `test_link_reason_and_unmatched_section` (yoksa bölüm yok, varsa sonda), `test_popularity_failure_run_continues` (uçtan uca "Etiketsiz").
 
-10. Kullanıcının yapacakları
-    Yapılan: GitHub deposunun kullanıcı tarafından açılması, DS220+ clone/.env/volume kurulumu ve aylık görev adımları README'ye yazıldı. Gerçek .env veya sır oluşturulmadı; diğer repolar, ~/tools ve müzik dosyaları değiştirilmedi.
-    Doğrulama: Bu adımlar henüz kullanıcı ortamında uygulanmadı. GitHub'da boş `emrahoncu81/cratedigger` deposunu açın; yerelde `git remote add origin https://github.com/emrahoncu81/cratedigger.git` ve `git push -u origin master` çalıştırın (istenirse `git push origin ai/ilk`). NAS'ta clone edin, .env'yi doldurun, OBSIDIAN_HOST_DIR yolunu/izinlerini doğrulayın, imajı oluşturup önce `--kuru` turunu çalıştırın; ardından aylık DSM görevini kurun.
+10. Günlük
+   Yapılan: Hata satırları `<LB|MB|DC|Navidrome> hatası: sanatçı=<ad>, <HTTP kod | istisna sınıfı>` biçiminde; `ApiHatasi` artık HTTP kodunu taşır. URL, sorgu parametresi, parola/token yazılmaz. Her 25 arşiv sanatçısında `125/601 sanatçı, önbellekten 90` biçiminde INFO satırı ve sonda toplam satırı.
+   Doğrulama: `test_popularity_failure_run_continues` ("HTTP 500"), `test_source_failure_run_continues_dry_then_writes` (sahte parola/hata gövdesi günlükte yok). İlerleme satırı kod incelemesiyle doğrulandı; ayrı test yok.
+
+11. README
+   Yapılan: Kurulumda `mkdir -p data` açıklamalı (Synology bind mount klasörü oluşturmuyor), `cpus:` sınırının Synology çekirdeğinde desteklenmediği ve geri eklenmemesi notu, DSM'de `sudo docker compose ...`; yeni puan formülü, bölümler, albüm seçimi, ilişki türleri, günlük biçimi belgelendi. compose.yaml değiştirilmedi.
+   Doğrulama: Dosya incelendi.
+
+Testler: Ara adımlarda yalnız `py_compile`. Tur sonunda tek pytest: `26 passed in 1.04s` (17 mevcut + 9 yeni); hiçbir test başarısız olmadı, skip/xfail yok. Mevcut testlerde değişen beklentiler yalnız onaylı kapsamda: puan değeri ve bölüm ataması (`test_score_ranking_and_duplicate_weight`), albüm seçimi (`test_mb_identity_threshold_and_album_pagination`). `test_top_fifty_and_second_round_uses_source_cache` beklentileri (50 seçim, Yeni 00…Yeni 49 sırası, ikinci turda dış istek yok) aynen korundu; ilk 10 sınırı (madde 1) nedeniyle 65 aday tek arşiv sanatçısından üretilemediğinden yalnız kurulum 7 arşiv sanatçısına bölündü ve popülerlik yanıtı eklendi. FakeSession'a `post` eklendi.
+Not: MB hız sınırı (saniyede 1) değiştirilmedi; mevcut hız testi beklentisini korumak için.

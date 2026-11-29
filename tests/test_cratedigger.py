@@ -1,4 +1,6 @@
 import hashlib
+import math
+import logging
 import json
 from datetime import date
 from urllib.parse import urlsplit
@@ -15,7 +17,8 @@ from cratedigger.kaynaklar.musicbrainz import MusicBrainz
 from cratedigger.navidrome import Navidrome
 from cratedigger.notyaz import SUBDIR, folder, render, write
 from cratedigger.onbellek import Onbellek
-from cratedigger.puan import Aday, normalize, rank
+from cratedigger.puan import Aday, normalize, rank, select
+from cratedigger.kaynaklar import populerlik
 
 SEED = '11111111-1111-4111-8111-111111111111'
 NEW = '22222222-2222-4222-8222-222222222222'
@@ -45,6 +48,14 @@ class FakeSession:
     def get(self, url, **kwargs):
         self.calls.append((url, kwargs))
         status, value = self.route(url, kwargs['params'])
+        response = requests.Response()
+        response.status_code = status
+        response._content = json.dumps(value).encode()
+        return response
+
+    def post(self, url, **kwargs):
+        self.calls.append((url, kwargs))
+        status, value = self.route(url, kwargs['json'])
         response = requests.Response()
         response.status_code = status
         response._content = json.dumps(value).encode()
@@ -84,8 +95,10 @@ def test_score_ranking_and_duplicate_weight():
     a.add(seed, 'LB')
     a.add(seed, 'MB')
     b.add(seed, 'LB')
-    assert a.score == pytest.approx(1 + 4 + 2.302585092994046)
+    w = min(2, 1 + math.log2(10) / 4)
+    assert a.score == pytest.approx(w + 4)
     assert rank([b, a], [], set())[0] == [a, b]
+    select([a, b])
     assert a.section == 'Güçlü adaylar'
     assert rank([a], [], {'a'}) == ([], 1)
 
@@ -173,12 +186,15 @@ def test_mb_identity_threshold_and_album_pagination(cache):
         if url.endswith('/artist'):
             return 200, {'artists': [{'id': NEW, 'name': 'Low', 'score': 89},
                                      {'id': OTHER, 'name': 'Best', 'score': 95}]}
+        live = {'id': 'g1', 'title': 'Live', 'primary-type': 'Album', 'secondary-types': ['Live'], 'first-release-date': '1960'}
+        later = {'id': 'g2', 'title': 'Later', 'primary-type': 'Album', 'secondary-types': [], 'first-release-date': '2000'}
+        first = {'id': 'g3', 'title': 'First', 'primary-type': 'Album', 'secondary-types': [], 'first-release-date': '1990-03'}
         if params['offset'] == 0:
-            return 200, {'release-group-count': 3, 'release-groups': [
-                {'title': 'Live', 'primary-type': 'Album', 'secondary-types': ['Live'], 'first-release-date': '1960'},
-                {'title': 'Later', 'primary-type': 'Album', 'secondary-types': [], 'first-release-date': '2000'}]}
-        return 200, {'release-group-count': 3, 'release-groups': [
-            {'title': 'First', 'primary-type': 'Album', 'secondary-types': [], 'first-release-date': '1990-03'}]}
+            return 200, {'release-count': 3, 'releases': [
+                {'status': 'Official', 'release-group': live},
+                {'status': 'Official', 'release-group': first}]}
+        return 200, {'release-count': 3, 'releases': [
+            {'status': 'Official', 'release-group': later}]}
     session = FakeSession(route)
     mb = MusicBrainz(Http(cache, 'test@example.com', session))
     assert mb.resolve('Name')['mbid'] == OTHER
@@ -279,15 +295,21 @@ def test_unmatched_seed_does_not_generate_candidates(cache):
 def test_top_fifty_and_second_round_uses_source_cache(tmp_path, cache):
     from uuid import UUID
     rows = [{'artist_mbid': str(UUID(int=i + 100)), 'name': f'Yeni {i:02d}'} for i in range(65)]
+    seeds = [{'id': str(n), 'name': f'Seed {n}', 'musicBrainzId': str(UUID(int=n + 1)), 'albumCount': 2}
+             for n in range(7)]
     def route(url, params):
+        if '/popularity/' in url:
+            return 200, [{'artist_mbid': m, 'total_listen_count': None, 'total_user_count': None}
+                         for m in params['artist_mbids']]
         if 'getArtists' in url:
-            value = {'artists': {'index': [{'artist': [{'id': '1', 'name': 'Seed', 'musicBrainzId': SEED, 'albumCount': 2}]}]}}
+            value = {'artists': {'index': [{'artist': seeds}]}}
         elif 'getArtist.' in url:
             value = {'artist': {}}
         elif 'getAlbumList2' in url:
             value = {'albumList2': {}}
         elif 'listenbrainz' in url:
-            return 200, rows
+            n = int(UUID(params['artist_mbids'])) - 1
+            return 200, rows[n * 10:(n + 1) * 10]
         elif '/release-group' in url:
             return 200, {'release-groups': []}
         else:
@@ -304,3 +326,162 @@ def test_top_fifty_and_second_round_uses_source_cache(tmp_path, cache):
     assert len(first) == len(second) == 50
     assert first[0].name == 'Yeni 00' and first[-1].name == 'Yeni 49'
     assert before == after
+
+
+# --- Puan turu: madde 1–10 ---
+
+def seed(name, albums=1, mbid=SEED):
+    return {'name': name, 'albums': albums, 'mbid': mbid}
+
+
+def test_popular_candidate_penalty():
+    quiet, famous = Aday('Sessiz', NEW), Aday('Ünlü', OTHER)
+    for a in (quiet, famous):
+        a.add(seed('S1'), 'LB', 0.8)
+    quiet.users, famous.users = 50, 400_000
+    assert quiet.raw_score == famous.raw_score
+    assert famous.score == pytest.approx(famous.raw_score / (1 + math.log10(401)))
+    assert rank([famous, quiet], [], set())[0] == [quiet, famous]
+
+
+def test_popularity_fetch_batches_and_cache(cache):
+    from uuid import UUID
+    mbids = [str(UUID(int=i + 1000)) for i in range(150)]
+    def route(url, body):
+        assert url == 'https://api.listenbrainz.org/1/popularity/artist'
+        assert len(body['artist_mbids']) <= 100
+        return 200, [{'artist_mbid': m, 'total_listen_count': 5, 'total_user_count': 7 if m != mbids[0] else None}
+                     for m in body['artist_mbids']]
+    session = FakeSession(route)
+    http = Http(cache, 'test@example.com', session)
+    counts = populerlik.fetch(http, cache, mbids)
+    assert counts[mbids[0]] == 0 and counts[mbids[1]] == 7 and len(session.calls) == 2
+    assert populerlik.fetch(http, cache, mbids) == counts and len(session.calls) == 2
+
+
+def test_listenbrainz_top_ten_normalized(cache):
+    from uuid import UUID
+    rows = [{'artist_mbid': str(UUID(int=i + 500)), 'name': f'A{i:02d}', 'score': 100 - i} for i in range(15)]
+    rows.append({'artist_mbid': SEED, 'name': 'Kendisi', 'score': 1000})
+    http = Http(cache, 'test@example.com', FakeSession(lambda u, p: (200, rows)))
+    result = ListenBrainz(http, ALGORITHM).scored(seed('Seed'))
+    assert [r['name'] for r in result] == [f'A{i:02d}' for i in range(10)]
+    assert result[0]['score'] == 1.0 and result[-1]['score'] == pytest.approx(91 / 100)
+
+
+def test_album_weight_cap():
+    from cratedigger.puan import weight
+    assert weight({'albums': 0}) == 1.0
+    assert weight({'albums': 15}) == pytest.approx(2.0)
+    assert weight({'albums': 400}) == 2.0
+    big, small = Aday('Büyük', NEW), Aday('Küçük', OTHER)
+    big.add(seed('Arşiv', 500), 'LB', 1.0)
+    small.add(seed('Arşiv', 15), 'LB', 1.0)
+    assert big.score == pytest.approx(small.score) == pytest.approx(4.0)
+
+
+def test_release_group_selection(cache):
+    def rg(i, title, secondary=(), date='2000'):
+        return {'id': i, 'title': title, 'primary-type': 'Album', 'secondary-types': list(secondary),
+                'first-release-date': date}
+    comp, demo, live = rg('c', 'Hits', ['Compilation']), rg('d', 'Demos', ['Demo']), rg('l', 'Live', ['Live'])
+    rare, popular, tied = rg('r', 'Infinite', date='1996'), rg('p', 'Ana Albüm', date='2000-05'), rg('t', 'Eş', date='2003')
+    releases = [{'status': 'Official', 'release-group': g} for g in (comp, comp, comp, comp, demo, demo, demo, live, live, live, live)]
+    releases += [{'status': 'Official', 'release-group': rare}]
+    releases += [{'status': 'Official', 'release-group': popular}] * 3 + [{'status': 'Official', 'release-group': tied}] * 3
+    releases += [{'status': 'Promotion', 'release-group': rg('s', 'Sampler')}] * 9
+    def route(url, params):
+        assert url.endswith('/release') and params['status'] == 'official' and params['inc'] == 'release-groups'
+        return 200, {'release-count': len(releases), 'releases': releases}
+    mb = MusicBrainz(Http(cache, 'test@example.com', FakeSession(route)))
+    assert mb.album(NEW) == 'Ana Albüm (2000)'
+    mb.http.session.route = lambda u, p: (200, {'release-count': 1, 'releases': [{'status': 'Official', 'release-group': comp}]})
+    assert mb.album(OTHER) == '—'
+
+
+def test_mb_relationship_candidates_both_directions(cache):
+    def route(url, params):
+        assert params['inc'] == 'artist-rels'
+        return 200, {'relations': [
+            {'type': 'member of band', 'direction': 'backward', 'target-type': 'artist', 'artist': {'name': 'Üye', 'id': NEW}},
+            {'type': 'member of band', 'direction': 'forward', 'target-type': 'artist', 'artist': {'name': 'Grup', 'id': OTHER}},
+            {'type': 'collaboration', 'direction': 'forward', 'target-type': 'artist',
+             'artist': {'name': 'Ortak', 'id': '44444444-4444-4444-8444-444444444444'}},
+            {'type': 'is person', 'target-type': 'artist', 'artist': {'name': 'Gerçek Ad', 'id': '55555555-5555-4555-8555-555555555555'}},
+            {'type': 'supporting musician', 'target-type': 'artist', 'artist': {'name': 'Destek', 'id': '66666666-6666-4666-8666-666666666666'}}]}
+    http = Http(cache, 'test@example.com', FakeSession(route))
+    mb = MusicBrainz(http)
+    found, *_ = discover([seed('Seed', 3)], [mb], mb, cache)
+    assert sorted(a.name for a in found) == ['Grup', 'Ortak', 'Üye']
+    picked = select(found, discogs=False)
+    assert all(a.section == 'Yan projeler ve ilişkiler' for a in picked)
+    assert 'MB' in render(picked, 'özet', date(2026, 11, 29))
+
+
+def test_popularity_failure_run_continues(tmp_path, cache, caplog):
+    def route(url, params):
+        if '/popularity/' in url:
+            return 500, {'error': 'x'}
+        if 'getArtists' in url:
+            value = {'artists': {'index': [{'artist': [
+                {'id': '1', 'name': 'Seed', 'musicBrainzId': SEED, 'albumCount': 3},
+                {'id': '2', 'name': 'Etiketsiz', 'albumCount': 1}]}]}}
+        elif 'getArtist.' in url:
+            value = {'artist': {}}
+        elif 'getAlbumList2' in url:
+            value = {'albumList2': {'album': [{'id': 'a'}]}}
+        elif 'listenbrainz' in url:
+            return 200, [{'artist_mbid': NEW, 'name': 'Yeni', 'score': 5}]
+        elif url.endswith('/artist'):
+            return 200, {'artists': []}
+        else:
+            return 200, {'relations': []}
+        return 200, {'subsonic-response': {'status': 'ok', **value}}
+    (tmp_path / 'vault').mkdir()
+    env = {'NAVIDROME_URL': 'https://nav.local', 'NAVIDROME_USER': 'u',
+           'NAVIDROME_PASS': 'p', 'OBSIDIAN_DIR': str(tmp_path / 'vault')}
+    caplog.set_level(logging.INFO, logger='cratedigger')
+    selected = run(Http(cache, 'test@example.com', FakeSession(route)), cache, env)
+    assert [a.name for a in selected] == ['Yeni'] and selected[0].users is None
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING and 'popülerlik' in r.getMessage()]
+    assert len(warnings) == 1 and 'HTTP 500' in warnings[0].getMessage()
+    text = next((tmp_path / 'vault' / SUBDIR).glob('*onerileri.md')).read_text()
+    assert text.rstrip().endswith('## Kimliği bulunamayan arşiv sanatçıları\n\nEtiketsiz')
+    assert 'Discogs anahtarı yok' in text
+
+
+def test_link_reason_and_unmatched_section():
+    a = Aday('Yeni', NEW)
+    a.add(seed('Az', 1), 'LB', 0.2)
+    a.add(seed('Çok', 1), 'LB', 1.0)
+    a.add(seed('Orta', 1), 'MB', 0.6)
+    a.add(seed('Dördüncü', 1), 'LB', 0.1)
+    select([a])
+    body = render([a], 'özet', date(2026, 11, 29))
+    row = next(line for line in body.splitlines() if line.startswith('| [ ] | Yeni'))
+    assert row.endswith(f'| [MB](https://musicbrainz.org/artist/{NEW}) |')
+    assert '| Çok, Orta, Az · LB+MB |' in row
+    assert list(parse(body.replace('| [ ] | Yeni', '| [x] | Yeni'))) == [('yeni', 'x')]
+    assert 'Kimliği bulunamayan' not in body
+    body = render([a], 'özet', date(2026, 11, 29), unmatched=['Bir', 'İki|Üç'])
+    assert body.endswith('## Kimliği bulunamayan arşiv sanatçıları\n\nBir, İki\\|Üç\n')
+
+
+def test_sections_unique_and_limits():
+    from uuid import UUID
+    pool = []
+    for i in range(60):
+        a = Aday(f'Aday {i:02d}', str(UUID(int=i + 9000)))
+        for n in range(3 if i < 25 else 1):
+            a.add(seed(f'S{n}', 1), 'LB', 1.0)
+        pool.append(a)
+    for a in pool[40:55]:
+        a.contrib.clear()
+        a.seeds.clear()
+        a.sources.clear()
+        a.add(seed('Grup', 1), 'MB', 1.0)
+    picked = select(pool, discogs=False)
+    sections = [a.section for a in picked]
+    assert sections.count('Güçlü adaylar') == 20
+    assert sections.count('Yan projeler ve ilişkiler') == 10
+    assert len(picked) == 50 and len({id(a) for a in picked}) == 50

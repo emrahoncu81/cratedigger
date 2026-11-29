@@ -8,13 +8,14 @@ import sys
 from uuid import UUID
 
 from . import geribildirim, notyaz
-from .http import Http
+from .http import Http, detail
 from .kaynaklar.discogs import Discogs
 from .kaynaklar.listenbrainz import ListenBrainz
 from .kaynaklar.musicbrainz import MusicBrainz
+from .kaynaklar import populerlik
 from .navidrome import Navidrome
 from .onbellek import Onbellek
-from .puan import Aday, normalize, rank
+from .puan import Aday, normalize, rank, select
 
 LOG = logging.getLogger('cratedigger')
 ALGORITHM = 'session_based_days_7500_session_300_contribution_5_threshold_10_limit_100_filter_True_skip_30'
@@ -27,42 +28,57 @@ def valid_mbid(value):
         return None
 
 
-def discover(owned, sources, mb, cache):
+def clean(name):
+    return ' '.join(str(name).split())
+
+
+def discover(owned, sources, mb, cache, unmatched_names=None):
     candidates, used, unmatched, errors = {}, set(), 0, 0
-    for seed in owned:
+    total, from_cache = len(owned), 0
+    for index, seed in enumerate(owned, 1):
+        if index > 1 and (index - 1) % 25 == 0:
+            LOG.info('%d/%d sanatçı, önbellekten %d', index - 1, total, from_cache)
         if not valid_mbid(seed.get('mbid')):
             try:
                 resolved = mb.resolve(seed['name'])
             except Exception as error:
-                LOG.warning('Kimlik sorgusu başarısız: %s', type(error).__name__)
+                LOG.warning('MB hatası: sanatçı=%s, %s', clean(seed['name']), detail(error))
                 resolved = None
                 errors += 1
             if not resolved or not valid_mbid(resolved.get('mbid')):
                 unmatched += 1
+                if unmatched_names is not None:
+                    unmatched_names.append(seed['name'])
                 continue
             seed['mbid'] = resolved['mbid']
         else:
             seed['mbid'] = valid_mbid(seed['mbid'])
+        all_cached = True
         for source in sources:
             try:
-                # Tam modül sonucu da saklanır; başarısız çağrı cache'e alınmaz.
-                key = f'source-v1:{source.code}:{seed["mbid"]}'
+                # Tam modül sonucu (0–1 katkı ile) saklanır; başarısız çağrı cache'e alınmaz.
+                key = f'source-v2:{source.code}:{seed["mbid"]}'
                 if source.code == 'LB':
                     key += ':' + source.algorithm
                 hit, rows = cache.get(key)
                 if not hit:
-                    rows = source.candidates(seed)
+                    all_cached = False
+                    rows = source.scored(seed)
                     cache.set(key, rows)
                 used.add(source.code)
                 for row in rows:
                     mbid = valid_mbid(row.get('mbid'))
                     if mbid and row.get('name'):
                         candidate = candidates.setdefault(mbid, Aday(row['name'], mbid))
-                        candidate.add(seed, source.code)
+                        candidate.add(seed, source.code, row.get('score', 1.0))
             except Exception as error:
-                # requests istisnaları tam URL/token içerebilir: yalnız sınıf adı yazılır.
-                LOG.warning('Kaynak %s başarısız: %s', source.code, type(error).__name__)
+                # requests istisnaları tam URL/token içerebilir: yalnız kod/sınıf adı yazılır.
+                all_cached = False
+                LOG.warning('%s hatası: sanatçı=%s, %s', source.code, clean(seed['name']), detail(error))
                 errors += 1
+        from_cache += all_cached
+    if total:
+        LOG.info('%d/%d sanatçı, önbellekten %d', total, total, from_cache)
     # Aynı normal ada sahip ayrı MBID sonuçları bir adayda birleştirilir.
     unique = {}
     owned_mbids = {s.get('mbid') for s in owned}
@@ -74,36 +90,46 @@ def discover(owned, sources, mb, cache):
             existing = unique[key]
             if candidate.mbid in owned_mbids:
                 existing.mbid = candidate.mbid
-            existing.seeds.update(candidate.seeds)
-            for code, seeds in candidate.sources.items():
-                existing.sources.setdefault(code, set()).update(seeds)
+            existing.merge(candidate)
     return list(unique.values()), used, unmatched, errors
 
 
 def run(http, cache, env, dry=False):
     root = env.get('OBSIDIAN_DIR', '/obsidian')
     excluded = geribildirim.read(root, cache)
-    owned, albums = Navidrome(http, env['NAVIDROME_URL'], env['NAVIDROME_USER'],
-                             env['NAVIDROME_PASS']).library()
+    try:
+        owned, albums = Navidrome(http, env['NAVIDROME_URL'], env['NAVIDROME_USER'],
+                                 env['NAVIDROME_PASS']).library()
+    except Exception as error:
+        LOG.error('Navidrome hatası: sanatçı=—, %s', detail(error))
+        raise
     mb = MusicBrainz(http)
     sources = [ListenBrainz(http, env.get('LISTENBRAINZ_ALGORITHM', ALGORITHM)), mb]
-    if env.get('DISCOGS_TOKEN'):
+    discogs = bool(env.get('DISCOGS_TOKEN'))
+    if discogs:
         sources.append(Discogs(http, env['DISCOGS_TOKEN'], mb))
     else:
         LOG.info('Discogs token yok: modül atlandı')
-    candidates, used, unmatched, errors = discover(owned, sources, mb, cache)
+    unmatched_names = []
+    candidates, used, unmatched, errors = discover(owned, sources, mb, cache, unmatched_names)
     ordered, removed = rank(candidates, owned, excluded)
-    selected = ordered[:50]
+    counts = populerlik.fetch(http, cache, [a.mbid for a in ordered])
+    if counts is not None:
+        for candidate in ordered:
+            candidate.users = counts.get(candidate.mbid, 0)
+    selected = select(ordered, discogs)
     for candidate in selected:
         try:
             candidate.album = mb.album(candidate.mbid)
         except Exception as error:
-            LOG.warning('Albüm sorgusu başarısız: %s', type(error).__name__)
+            LOG.warning('MB hatası: sanatçı=%s, %s (albüm)', clean(candidate.name), detail(error))
             errors += 1
+    penalty_note = 'uygulandı' if counts is not None else 'uygulanamadı (API hatası)'
     summary = (f'Arşiv: {len(owned)} sanatçı, {albums} albüm. '
                f'Kullanılan kaynaklar: {"+".join(sorted(used)) or "yok"} '
                '(LB: ListenBrainz, MB: MusicBrainz, DC: Discogs). '
                f'Aday: {len(candidates)}; elenen: {removed}; eşleşmeyen arşiv sanatçısı: {unmatched}. '
+               f'Popülerlik cezası: {penalty_note}. '
                f'Seçilen: {len(selected)}; kaynak/kimlik/albüm hatası: {errors}.')
     if len(selected) < 30:
         summary += ' Eleme sonrası 30 adaya ulaşılamadı; bulunanların tamamı listelendi.'
@@ -112,7 +138,7 @@ def run(http, cache, env, dry=False):
     if dry:
         print('Kuru tur — not ve MOC yazılmadı.\n' + summary)
     else:
-        path = notyaz.write(root, selected, summary)
+        path = notyaz.write(root, selected, summary, unmatched=unmatched_names, discogs=discogs)
         print(f'Not yazıldı: {path}\n{summary}')
     LOG.info(summary)
     return selected
@@ -143,7 +169,7 @@ def main():
         try:
             run(Http(cache, os.environ['CRATEDIGGER_EPOSTA']), cache, os.environ, args.kuru)
         except Exception as error:
-            LOG.error('Tur tamamlanamadı: %s', type(error).__name__)
+            LOG.error('Tur tamamlanamadı: %s', detail(error))
             print('Tur tamamlanamadı; ayarları, klasör izinlerini ve günlüğü kontrol edin.', file=sys.stderr)
             return 1
         finally:
