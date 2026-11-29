@@ -25,6 +25,8 @@ class Http:
         self.session = session or requests.Session()
         self.ua = f"cratedigger/0.1 ( {email} )"
         self.last = {}
+        self.blocked_until = {}
+        self.discogs_remaining = None
 
     def get(self, url, params=None, headers=None, cached=True):
         return self.request('get', url, params or {}, headers, cached)
@@ -41,9 +43,9 @@ class Http:
             if hit:
                 return value
         host = urlsplit(url).hostname
-        interval = 1.0 if host in {"musicbrainz.org", "api.discogs.com"} else 0.0
+        interval = 1.0 if host in {"musicbrainz.org", "api.discogs.com"} else (0.25 if host and "listenbrainz.org" in host else 0.0)
         for attempt in range(3):
-            time.sleep(max(0, self.last.get(host, 0) + interval - time.monotonic()))
+            time.sleep(max(0, max(self.last.get(host, 0) + interval, self.blocked_until.get(host, 0)) - time.monotonic()))
             self.last[host] = time.monotonic()
             try:
                 headers_ = {"User-Agent": self.ua, **(headers or {})}
@@ -51,6 +53,15 @@ class Http:
                     response = self.session.post(url, json=params, headers=headers_, timeout=(10, 40))
                 else:
                     response = self.session.get(url, params=params, headers=headers_, timeout=(10, 40))
+                if host == 'api.discogs.com':
+                    remaining = response.headers.get('X-Discogs-Ratelimit-Remaining')
+                    if remaining is not None:
+                        try:
+                            self.discogs_remaining = int(float(remaining))
+                            if self.discogs_remaining <= 1:
+                                self.blocked_until[host] = time.monotonic() + 60
+                        except (ValueError, TypeError):
+                            pass
                 retry = response.status_code == 429 or response.status_code >= 500
                 if retry:
                     if attempt == 2:

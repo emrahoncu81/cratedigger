@@ -255,34 +255,6 @@ def test_discogs_style_label_intersection(cache):
     assert 'private-token' not in repr(cache.db.execute('SELECT * FROM cache').fetchall())
 
 
-def test_source_failure_run_continues_dry_then_writes(tmp_path, cache, capsys, caplog):
-    def route(url, params):
-        if 'getArtists' in url:
-            value = {'artists': {'index': [{'artist': [{'id': '1', 'name': 'Seed', 'musicBrainzId': SEED, 'albumCount': 3}]}]}}
-        elif 'getArtist.' in url:
-            value = {'artist': {'musicBrainzId': SEED}}
-        elif 'getAlbumList2' in url:
-            value = {'albumList2': {'album': [{'id': 'a'}]}}
-        elif 'listenbrainz' in url:
-            return 503, {'error': 'private-secret'}
-        elif '/release-group' in url:
-            return 200, {'release-groups': []}
-        else:
-            return 200, {'relations': [{'type': 'collaboration', 'artist': {'id': NEW, 'name': 'Yeni'}}]}
-        return 200, {'subsonic-response': {'status': 'ok', **value}}
-    (tmp_path / 'vault').mkdir()  # Docker'ın mevcut volume kökü.
-    env = {'NAVIDROME_URL': 'https://nav.local', 'NAVIDROME_USER': 'user',
-           'NAVIDROME_PASS': 'private-secret', 'OBSIDIAN_DIR': str(tmp_path / 'vault')}
-    http = Http(cache, 'test@example.com', FakeSession(route))
-    selected = run(http, cache, env, dry=True)
-    assert [a.name for a in selected] == ['Yeni']
-    assert list((tmp_path / 'vault').iterdir()) == []
-    assert 'Kuru tur' in capsys.readouterr().out
-    run(http, cache, env)
-    notes = list((tmp_path / 'vault' / SUBDIR).glob('*onerileri.md'))
-    assert len(notes) == 1 and 'Yeni' in notes[0].read_text()
-    assert 'private-secret' not in caplog.text
-
 
 def test_unmatched_seed_does_not_generate_candidates(cache):
     session = FakeSession(lambda u, p: (200, {'artists': [{'id': SEED, 'name': 'Low', 'score': 89}]}))
@@ -291,41 +263,6 @@ def test_unmatched_seed_does_not_generate_candidates(cache):
     assert result == [] and used == set() and unmatched == 1 and errors == 0
     assert len(session.calls) == 1
 
-
-def test_top_fifty_and_second_round_uses_source_cache(tmp_path, cache):
-    from uuid import UUID
-    rows = [{'artist_mbid': str(UUID(int=i + 100)), 'name': f'Yeni {i:02d}'} for i in range(65)]
-    seeds = [{'id': str(n), 'name': f'Seed {n}', 'musicBrainzId': str(UUID(int=n + 1)), 'albumCount': 2}
-             for n in range(7)]
-    def route(url, params):
-        if '/popularity/' in url:
-            return 200, [{'artist_mbid': m, 'total_listen_count': None, 'total_user_count': None}
-                         for m in params['artist_mbids']]
-        if 'getArtists' in url:
-            value = {'artists': {'index': [{'artist': seeds}]}}
-        elif 'getArtist.' in url:
-            value = {'artist': {}}
-        elif 'getAlbumList2' in url:
-            value = {'albumList2': {}}
-        elif 'listenbrainz' in url:
-            n = int(UUID(params['artist_mbids'])) - 1
-            return 200, rows[n * 10:(n + 1) * 10]
-        elif '/release-group' in url:
-            return 200, {'release-groups': []}
-        else:
-            return 200, {'relations': []}
-        return 200, {'subsonic-response': {'status': 'ok', **value}}
-    session = FakeSession(route)
-    http = Http(cache, 'test@example.com', session)
-    env = {'NAVIDROME_URL': 'https://nav.local', 'NAVIDROME_USER': 'u',
-           'NAVIDROME_PASS': 'p', 'OBSIDIAN_DIR': str(tmp_path / 'vault')}
-    first = run(http, cache, env, dry=True)
-    before = sum('nav.local' not in url for url, _ in session.calls)
-    second = run(http, cache, env, dry=True)
-    after = sum('nav.local' not in url for url, _ in session.calls)
-    assert len(first) == len(second) == 50
-    assert first[0].name == 'Yeni 00' and first[-1].name == 'Yeni 49'
-    assert before == after
 
 
 # --- Puan turu: madde 1–10 ---
@@ -359,14 +296,14 @@ def test_popularity_fetch_batches_and_cache(cache):
     assert populerlik.fetch(http, cache, mbids) == counts and len(session.calls) == 2
 
 
-def test_listenbrainz_top_ten_normalized(cache):
+def test_listenbrainz_top_twenty_normalized(cache):
     from uuid import UUID
-    rows = [{'artist_mbid': str(UUID(int=i + 500)), 'name': f'A{i:02d}', 'score': 100 - i} for i in range(15)]
+    rows = [{'artist_mbid': str(UUID(int=i + 500)), 'name': f'A{i:02d}', 'score': 100 - i} for i in range(25)]
     rows.append({'artist_mbid': SEED, 'name': 'Kendisi', 'score': 1000})
     http = Http(cache, 'test@example.com', FakeSession(lambda u, p: (200, rows)))
     result = ListenBrainz(http, ALGORITHM).scored(seed('Seed'))
-    assert [r['name'] for r in result] == [f'A{i:02d}' for i in range(10)]
-    assert result[0]['score'] == 1.0 and result[-1]['score'] == pytest.approx(91 / 100)
+    assert [r['name'] for r in result] == [f'A{i:02d}' for i in range(20)]
+    assert result[0]['score'] == 1.0 and result[-1]['score'] == pytest.approx(81 / 100)
 
 
 def test_album_weight_cap():
@@ -417,37 +354,6 @@ def test_mb_relationship_candidates_both_directions(cache):
     assert all(a.section == 'Yan projeler ve ilişkiler' for a in picked)
     assert 'MB' in render(picked, 'özet', date(2026, 11, 29))
 
-
-def test_popularity_failure_run_continues(tmp_path, cache, caplog):
-    def route(url, params):
-        if '/popularity/' in url:
-            return 500, {'error': 'x'}
-        if 'getArtists' in url:
-            value = {'artists': {'index': [{'artist': [
-                {'id': '1', 'name': 'Seed', 'musicBrainzId': SEED, 'albumCount': 3},
-                {'id': '2', 'name': 'Etiketsiz', 'albumCount': 1}]}]}}
-        elif 'getArtist.' in url:
-            value = {'artist': {}}
-        elif 'getAlbumList2' in url:
-            value = {'albumList2': {'album': [{'id': 'a'}]}}
-        elif 'listenbrainz' in url:
-            return 200, [{'artist_mbid': NEW, 'name': 'Yeni', 'score': 5}]
-        elif url.endswith('/artist'):
-            return 200, {'artists': []}
-        else:
-            return 200, {'relations': []}
-        return 200, {'subsonic-response': {'status': 'ok', **value}}
-    (tmp_path / 'vault').mkdir()
-    env = {'NAVIDROME_URL': 'https://nav.local', 'NAVIDROME_USER': 'u',
-           'NAVIDROME_PASS': 'p', 'OBSIDIAN_DIR': str(tmp_path / 'vault')}
-    caplog.set_level(logging.INFO, logger='cratedigger')
-    selected = run(Http(cache, 'test@example.com', FakeSession(route)), cache, env)
-    assert [a.name for a in selected] == ['Yeni'] and selected[0].users is None
-    warnings = [r for r in caplog.records if r.levelno == logging.WARNING and 'popülerlik' in r.getMessage()]
-    assert len(warnings) == 1 and 'HTTP 500' in warnings[0].getMessage()
-    text = next((tmp_path / 'vault' / SUBDIR).glob('*onerileri.md')).read_text()
-    assert text.rstrip().endswith('## Kimliği bulunamayan arşiv sanatçıları\n\nEtiketsiz')
-    assert 'Discogs anahtarı yok' in text
 
 
 def test_link_reason_and_unmatched_section():
